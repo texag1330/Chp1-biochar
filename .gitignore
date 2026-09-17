@@ -1,0 +1,11 @@
+.Rproj.user/
+input/
+output/
+.Rhistory
+*.docx
+*.xlsx
+*.pdf
+*.png
+*.tiff
+*.pptx
+
