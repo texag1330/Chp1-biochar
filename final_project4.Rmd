@@ -727,14 +727,21 @@ ggplotly(p_total, tooltip = "text") %>% tidy_legend(keep = 1) %>%
 
 # Conclusion
 
-During this study there was an overall increase in water holding capacity shown with both biochars with Fe and dairy. Gravimetric did not show much change across treatments. Total Carbon respired was lower overall for both biochars with Fe and dairy compared to the control and fertilzer.
+During this study there was an overall increase in water holding capacity was shown with both biochars with Fe and dairy. Gravimetric did not show significant change across treatments. Total Carbon respired was lower overall for both biochars with Fe and dairy compared to the control and fertilizer, but higher in the untreated biochar treatments. 
 
-Both of these preliminary findings are interesting since improved water holding capacity for cropping systems can help reduce water use. 
-Additionally lower carbon respired could show more carbon being sequestered as well as more efficent microbial communities. 
+Both of these preliminary findings are interesting since improved water holding capacity for cropping systems can help reduce water use. Additionally lower carbon respired could show more carbon being sequestered as well as more efficient microbial communities, while higher respiration with untreated biochar was expected since those treatments are not "charged" which usually pulls nutrients from the soil. 
 
-Additional analysis, such as SIR, POM/MAOM to correlate with this data to fully determine impacts of these treatments are planned. Also statistical analysis needs to be run to determine significance. 
+Additional analysis, such as SIR, POM/MAOM, Enzymes, and DNA Sequencing to correlate with this data to fully determine impacts of these treatments are planned. Also statistical analysis needs to be run to determine significance. 
 
-Overall the results look promising. 
+Overall the results look promising! 
+
+# Acknowledgement
+
+Claude AI was used to help me modify and debug R code for this database build as well as recommending adjustments for plotting, R markdown and knitting errors. Detailed explanations for each recommendation was requested with each prompt. All study design, structure, data, and interpretation of data are my own. 
+
+## Citation
+
+1. Anthropic. (2026) Claude (Opus 5.5 version) [Large language model] https://claude.ai
 
 
 ```{r disconnect, include = FALSE}
