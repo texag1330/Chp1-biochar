@@ -1,0 +1,742 @@
+---
+title: "Impacts of Biochar on corn crops in Southern Idaho"
+author: "Brian Hoff"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+    theme: flatly
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 8, fig.height = 5, out.width = "100%")
+
+library(DBI)
+library(RSQLite)
+library(tidyverse)
+library(lubridate)
+library(plotly)
+library(dm)          # for ERD drawing or I will just upload other .png
+```
+
+# Research Project Description
+
+This study looks at how two waste products, biochar and dairy manure, impact cropping systems. I will focus on Carbon Mineralization data from a corn cropping system that incorporates 8 treatments evenly distributed over 24 plots across 3 sample periods (Post-Harvest, Pre-Plant, Post-Harvest). This provided a total of 72 samples over the 1.5 year study. This is part of my first chapter that has the overall question of how using waste products (biochar and dairy manure) will impact microbial communities and function.
+
+The treatments include: 
+
+- Control
+- Commercial Fertilizer
+- Biochar1
+- Biochar1 + Fe modified
+- Biochar1 + Fe modified + Dairy Manure
+- Biochar2
+- Biochar2 + Fe modified
+- Biochar2 + Fe modified + Dairy Manure
+  
+  
+```{r exp-design, echo = FALSE, out.width = "100%", fig.align = "center", fig.cap = "Project Design"}
+knitr::include_graphics("exp_design.png")
+```
+
+
+Each sample was measured for:
+
+- **Gravimetric Water Content** – field-moist weight vs. oven-dry weight of soil in grams
+
+- **Water Holding Capacity (WHC)** – saturated weight vs oven-dry weight of soil in grams
+
+- **Carbon Mineralization** – CO2 respired during a 28-day incubation was measured on
+
+  days 0, 7, 14, 21, and 28 measured in CO2-C respired per day
+
+## Objectives
+
+1.  Build a relational database that stores the treatment, site, sampling, and lab measurement data.
+2.  Show how gravimetric moisture and water holding capacity vary with biochar treatments and across time.
+3.  Compare long term impacts of treatments on carbon mineralization rates over multiple 28-day incubations.
+
+# Database design
+
+| Table | One row per… | Key | Links to |
+|------------------|------------------|------------------|------------------|
+| `treatments` | biochar treatment (8) | `trt_id` (A–H) | — |
+| `sample_site` | field plot (24) | `plot` | `treatments` |
+| `sampling` | soil samples (72) | `sample_id` | `sample_site` |
+| `gravimetric` | gravimetric measurement | `measurement_event` | `sampling` |
+| `water_holding_capacity` | WHC measurement | `measurement_event` | `sampling` |
+| `carbon_mineralization` | CO2 reading (one per incubation day) | `cmin_id` | `sampling` |
+
+Design notes:
+
+- Each plot received the same treatment for the duration of the study.
+- A sample's treatment is found by joining `sampling → sample_site → treatments`.
+- Sample IDs encode the sampling round and the last two digits correlated to the plot number:
+  - 1001–1024 are 2024 post-harvest
+  - 2001–2024 are 2025 pre-plant
+  - 3001–3024 are 2025 post-harvest
+- Weights, coordinates, application rates, and CO2 values are stored as `REAL`.
+- Dates are stored as ISO-8601 text (`YYYY-MM-DD`).
+- Gravimetric moisture %, WHC % are calculated from the raw weights in R.
+- Carbon mineralization adjusted in R to long format instead of wide format.
+
+## Build the database
+
+```{r build-db}
+db_path <- "final_project.db"     # relative path, so the Rmd knits on any computer
+
+if (file.exists(db_path)) file.remove(db_path) # makes the document reproducible
+
+db <- dbConnect(RSQLite::SQLite(), db_path)
+dbExecute(db, "PRAGMA foreign_keys = ON;")
+
+dbExecute(db, "DROP TABLE IF EXISTS carbon_mineralization;")
+dbExecute(db, "DROP TABLE IF EXISTS water_holding_capacity;")
+dbExecute(db, "DROP TABLE IF EXISTS gravimetric;")
+dbExecute(db, "DROP TABLE IF EXISTS sampling;")
+dbExecute(db, "DROP TABLE IF EXISTS sample_site;")
+dbExecute(db, "DROP TABLE IF EXISTS treatments;")
+
+dbExecute(db, "CREATE TABLE treatments (
+  trt_id       TEXT PRIMARY KEY,
+  trt_type     TEXT NOT NULL,
+  app_rate     REAL,
+  description  TEXT);")
+
+dbExecute(db, "CREATE TABLE sample_site (
+  plot    INTEGER PRIMARY KEY,
+  trt_id  TEXT NOT NULL,
+  utm_x   REAL,
+  utm_y   REAL,
+  FOREIGN KEY (trt_id) REFERENCES treatments(trt_id));")
+
+dbExecute(db, "CREATE TABLE sampling (
+  sample_id       INTEGER PRIMARY KEY,
+  plot            INTEGER NOT NULL,
+  sampling_period  INTEGER NOT NULL,
+  sample_date     TEXT,
+  FOREIGN KEY (plot) REFERENCES sample_site(plot));")
+
+dbExecute(db, "CREATE TABLE gravimetric (
+  measurement_event  TEXT PRIMARY KEY NOT NULL,
+  sample_id          INTEGER NOT NULL,
+  lab_rep            TEXT NOT NULL,
+  start_date         TEXT,
+  tin_wt             REAL,
+  field_wt           REAL,
+  dry_wt             REAL,
+  UNIQUE (sample_id, lab_rep),
+  FOREIGN KEY (sample_id) REFERENCES sampling(sample_id));")
+
+dbExecute(db, "CREATE TABLE water_holding_capacity (
+  measurement_event  TEXT PRIMARY KEY NOT NULL,
+  sample_id          INTEGER NOT NULL,
+  lab_rep            TEXT NOT NULL,
+  start_date         TEXT,
+  tin_wt             REAL,
+  wet_wt             REAL,
+  dry_wt             REAL,
+  UNIQUE (sample_id, lab_rep),
+  FOREIGN KEY (sample_id) REFERENCES sampling(sample_id));")
+
+dbExecute(db, "CREATE TABLE carbon_mineralization (
+  cmin_id            INTEGER PRIMARY KEY,
+  measurement_event  TEXT NOT NULL,
+  sample_id          INTEGER NOT NULL,
+  lab_rep            TEXT NOT NULL,
+  start_date         TEXT,
+  day                INTEGER NOT NULL,
+  co2_c              REAL,
+  UNIQUE (measurement_event, day),
+  FOREIGN KEY (sample_id) REFERENCES sampling(sample_id));")
+
+dbListTables(db)
+```
+
+## Entity Relationship Diagram
+
+```{r erd, echo = FALSE, out.width = "100%", fig.align = "center", fig.cap = "Entity Relationship Diagram - Biochar database"}
+knitr::include_graphics("ERD_biochar.png")
+```
+
+# Building/Cleaning the data
+
+## Study design tables (manually entered in R)
+
+The treatment, plot, and sampling tables are small and fixed by the study design, so they were typed in R rather than read from files.
+
+```{r treatments}
+treatments <- tribble(
+  ~trt_id, ~trt_type,                ~app_rate,  ~description,
+  "A",     "control",                 0,         "No biochar or fertilizer",
+  "B",     "fertilizer",              120,       "Commerical fertilzer in lbs/acre",
+  "C",     "PacBio",                  13,        "PacBio untreated biochar in lbs/acre",
+  "D",     "PacBio_fe",               13,        "PacBio biochar titrated with Fe in lbs/acre",
+  "E",     "PacBio_fe_dairy",         13,        "PacBio biochar titrated with Fe and treated with dairy manure in lbs/acre",
+  "F",     "BiocharNow",              13,        "BiocharNow untreated biocahr in lbs/acre",
+  "G",     "BiocharNow_fe",           13,        "BiocharNow biochar titrated with Fe in lbs/acre",
+  "H",     "BiocharNow_fe_dairy",     13,        "BiocharNow biochar titrated with Fe and treated with dairy manure in lbs/acre"
+)
+
+knitr::kable(treatments, caption = "Biochar treatments")
+```
+
+```{r sample-site}
+sample_site <- tibble(
+  plot   = 1:24,
+  trt_id = c("G","E","F","C","D","H","A","B",
+             "H","C","E","F","B","D","A","G",
+             "F","G","B","H","D","C","E","A"),
+  utm_x  = 718242  + 5 * ((plot - 1) %% 8),    # column 1-8, moving East  # zone 11N
+  utm_y  = 4714264 - 5 * ((plot - 1) %/% 8)    # row 1-3, moving South    # zone 11N
+)
+
+sample_site
+```
+
+```{r sampling}
+sampling_periods <- tibble(
+  sampling_period = 1:3,
+  sample_date    = c("2024-10-25", "2025-05-15", "2025-12-05")
+)
+
+sampling <- expand_grid(sampling_period = 1:3, plot = 1:24) %>% # Every plot x every period = 72 total samples; ID = period * 1000 + plot (e.g. 2017)
+  left_join(sampling_periods, by = "sampling_period") %>%
+  mutate(sample_id = sampling_period * 1000 + plot) %>%
+  select(sample_id, plot, sampling_period, sample_date)
+
+head(sampling)
+```
+
+Checking for completeness and consistentency:
+
+```{r design-checks}
+stopifnot(
+  nrow(treatments) == 8,
+  nrow(sample_site) == 24,
+  nrow(sampling) == 72,
+  all(sample_site$trt_id %in% treatments$trt_id),
+  !anyDuplicated(sampling$sample_id)
+)
+
+count(sample_site, trt_id)   # 3 plots per treatment
+```
+
+## Lab measurement tables (pulled from CSV files - 3 for each analysis)
+
+Gravimetric, Water Holding Capacity and Carbon Minerilization was run for each sampling period as well as technical duplicates totaling three CSV files per analysis.
+
+```{r read-raw}
+grav_files <- c("input/gravimetric_1.csv", "input/gravimetric_2.csv", "input/gravimetric_3.csv")
+whc_files  <- c("input/whc_1.csv",         "input/whc_2.csv",         "input/whc_3.csv")
+cmin_files <- c("input/cmin_1.csv",        "input/cmin_2.csv",        "input/cmin_3.csv")
+
+raw_grav <- read_csv(grav_files, id = "source_file")
+raw_whc  <- read_csv(whc_files,  id = "source_file")
+raw_cmin <- read_csv(cmin_files, id = "source_file")
+
+count(raw_grav, source_file)   # 24 rows per file
+glimpse(raw_cmin)
+```
+
+## Helper functions
+
+Small functions used throughout the cleaning, summaries, and plots:
+
+```{r helpers}
+# Standardize column names to match the database: lowercase with underscores
+clean_names_simple <- function(df) {
+  df %>%
+    rename_with(~ .x %>%
+                  str_trim() %>%
+                  str_to_lower() %>%
+                  str_replace_all("[^a-z0-9]+", "_") %>%
+                  str_remove("_$"))
+}
+
+to_iso <- function(x) as.character(mdy(x))
+
+se <- function(x) sd(x, na.rm = TRUE) / sqrt(sum(!is.na(x)))
+
+tidy_legend <- function(pl, keep = 1) {
+  labs <- map_chr(pl$x$data, function(tr) {
+    if (is.null(tr$name) || tr$name == "") return(NA_character_)
+    parts <- str_split(str_remove_all(tr$name, "[()]"), ",")[[1]]
+    parts[min(keep, length(parts))]
+  })
+  last <- !is.na(labs) & !duplicated(labs, fromLast = TRUE)
+  for (i in which(!is.na(labs))) {
+    pl$x$data[[i]]$name        <- labs[i]
+    pl$x$data[[i]]$legendgroup <- labs[i]
+    pl$x$data[[i]]$showlegend  <- last[i]
+  }
+  pl
+}
+
+add_date_legend <- function(pl, dates, symbols = c("circle", "triangle-up", "square")) {
+  heading <- function(label) list(
+    x = list(NA), y = list(NA), type = "scatter", mode = "markers",
+    name = paste0("<b>", label, "</b>"), showlegend = TRUE,
+    legendgroup = paste0("heading-", label),
+    marker = list(color = "rgba(0,0,0,0)", size = 1), hoverinfo = "skip")
+  
+  pl$x$data <- c(list(heading("Treatment")), pl$x$data)
+
+  pl$x$data[[length(pl$x$data) + 1]] <- heading("Sampling date")
+  for (i in seq_along(dates)) {
+    pl$x$data[[length(pl$x$data) + 1]] <- list(
+      x = list(NA), y = list(NA), type = "scatter", mode = "markers",
+      name = dates[i], legendgroup = "dates", showlegend = TRUE,
+      marker = list(symbol = symbols[i], color = "black", size = 9),
+      hoverinfo = "skip")
+  }
+  layout(pl, legend = list(title = list(text = ""), traceorder = "normal"))
+}
+```
+
+## Cleaning the lab tables
+
+`measurement_event` is built from the sample ID plus the duplicate (e.g. `GRAV-2017A`) to keep it unique across all three files.
+
+```{r clean-tables}
+gravimetric <- raw_grav %>%
+  clean_names_simple() %>%
+  filter(!is.na(sample_id)) %>%
+  mutate(sample_id         = as.integer(sample_id),
+         lab_rep           = str_to_upper(str_trim(lab_rep)),
+         measurement_event = paste0("GRAV-", sample_id, lab_rep),
+         start_date        = to_iso(start_date)) %>%
+  select(measurement_event, sample_id, lab_rep, start_date, tin_wt, field_wt, dry_wt)
+
+water_holding_capacity <- raw_whc %>%
+  clean_names_simple() %>%
+  filter(!is.na(sample_id)) %>%
+  mutate(sample_id         = as.integer(sample_id),
+         lab_rep           = str_to_upper(str_trim(lab_rep)),
+         measurement_event = paste0("WHC-", sample_id, lab_rep),
+         start_date        = to_iso(start_date)) %>%
+  select(measurement_event, sample_id, lab_rep, start_date, tin_wt, wet_wt, dry_wt)
+
+# Switch table from Wide to long
+carbon_mineralization <- raw_cmin %>%
+  clean_names_simple() %>%
+  filter(!is.na(sample_id)) %>%
+  mutate(sample_id         = as.integer(sample_id),
+         lab_rep           = str_to_upper(str_trim(lab_rep)),
+         measurement_event = paste0("CMIN-", sample_id, lab_rep),
+         start_date        = to_iso(start_date)) %>%
+  pivot_longer(cols = starts_with("cmin"),
+               names_to = "day",
+               names_prefix = "cmin",
+               names_transform = list(day = as.integer),
+               values_to = "co2_c") %>%
+  select(measurement_event, sample_id, lab_rep, start_date, day, co2_c)
+
+head(carbon_mineralization)
+```
+
+
+```{r}
+carbon_mineralization %>%
+  count(measurement_event, day) %>%
+  filter(n > 1)
+## Quality checks before loading
+
+raw_cmin %>%
+  clean_names_simple() %>%
+  group_by(source_file) %>%
+  summarise(rows   = n(),
+            min_id = min(sample_id, na.rm = TRUE),
+            max_id = max(sample_id, na.rm = TRUE))
+```
+
+```{r qc}
+# Every measurement must point to a real sample (empty = good)
+anti_join(gravimetric, sampling, by = "sample_id")
+anti_join(water_holding_capacity, sampling, by = "sample_id")
+anti_join(carbon_mineralization, sampling, by = "sample_id")
+
+# Each sample should have exactly two duplicates, A and B (empty = good)
+gravimetric %>% count(sample_id) %>% filter(n != 2)
+water_holding_capacity %>% count(sample_id) %>% filter(n != 2)
+carbon_mineralization %>% distinct(sample_id, lab_rep) %>% count(sample_id) %>% filter(n != 2)
+
+# Each C-min duplicate should have all 5 incubation days (empty = good)
+carbon_mineralization %>% count(measurement_event) %>% filter(n != 5)
+
+# Physically impossible weights (empty = good)
+gravimetric %>% filter(dry_wt > field_wt)
+water_holding_capacity %>% filter(dry_wt > wet_wt)
+```
+
+# Populating the database
+
+```{r populate}
+dbWriteTable(db, "treatments", treatments, append = TRUE)
+dbWriteTable(db, "sample_site", sample_site, append = TRUE)
+dbWriteTable(db, "sampling", sampling, append = TRUE)
+dbWriteTable(db, "gravimetric",   gravimetric,append = TRUE)
+dbWriteTable(db, "water_holding_capacity", water_holding_capacity, append = TRUE)
+dbWriteTable(db, "carbon_mineralization",  carbon_mineralization, append = TRUE)
+
+# Row counts per table
+map_dfr(dbListTables(db), ~ tibble(
+  table = .x,
+  rows  = dbGetQuery(db, paste("SELECT COUNT(*) AS n FROM", .x))$n
+))
+```
+
+# Exploratory analysis
+
+Calculating data from raw data to compute in R.
+
+```{r query-data}
+sample_info <- "
+  JOIN sampling    s  ON m.sample_id = s.sample_id
+  JOIN sample_site ss ON s.plot      = ss.plot
+  JOIN treatments  t  ON ss.trt_id   = t.trt_id"
+
+sample_cols <- "s.plot, s.sampling_period, s.sample_date, t.trt_id, t.trt_type, t.app_rate"
+
+# Gravimetric water content (%) for each duplicate
+grav_raw <- dbGetQuery(db, paste(
+  "SELECT m.*,", sample_cols, "FROM gravimetric m", sample_info)) %>%
+  mutate(moisture_pct = 100 * ((field_wt - dry_wt) / dry_wt))
+
+# Water holding capacity (%) for each duplicate
+whc_raw <- dbGetQuery(db, paste(
+  "SELECT m.*,", sample_cols, "FROM water_holding_capacity m", sample_info)) %>%
+  mutate(whc_pct = 100 * ((wet_wt - dry_wt) / dry_wt))
+
+cmin_raw <- dbGetQuery(db, paste(
+  "SELECT m.*,", sample_cols, "FROM carbon_mineralization m", sample_info))
+```
+
+## Technical duplicates
+
+Coefficient of variation (CV) between the A and B duplicates of each sample:
+
+```{r dup-cv}
+bind_rows(
+  grav_raw %>% group_by(sample_id) %>%
+    summarise(cv = 100 * sd(moisture_pct) / mean(moisture_pct)) %>%
+    mutate(measurement = "Gravimetric"),
+  whc_raw %>% group_by(sample_id) %>%
+    summarise(cv = 100 * sd(whc_pct) / mean(whc_pct)) %>%
+    mutate(measurement = "WHC")
+) %>%
+  group_by(measurement) %>%
+  summarise(median_cv_pct = median(cv, na.rm = TRUE),
+            max_cv_pct    = max(cv, na.rm = TRUE)) %>%
+  knitr::kable(digits = 2, caption = "Agreement between technical duplicates (CV %)")
+```
+
+Duplicates were averaged to one value per sample to only use biological reps for SE calculation
+
+```{r average-dups}
+id_cols <- c("sample_id", "plot", "sampling_period", "sample_date",
+             "trt_id", "trt_type", "app_rate")
+
+grav <- grav_raw %>%
+  group_by(across(all_of(id_cols))) %>%
+  summarise(moisture_pct = mean(moisture_pct, na.rm = TRUE), .groups = "drop")
+
+whc <- whc_raw %>%
+  group_by(across(all_of(id_cols))) %>%
+  summarise(whc_pct = mean(whc_pct, na.rm = TRUE), .groups = "drop")
+
+cmin <- cmin_raw %>%
+  group_by(across(all_of(c(id_cols, "day")))) %>%
+  summarise(co2_c = mean(co2_c, na.rm = TRUE), .groups = "drop")
+```
+
+## Sampling design
+
+```{r design-summary}
+dbGetQuery(db, "
+  SELECT t.trt_id, t.trt_type, t.app_rate,
+         COUNT(DISTINCT ss.plot)    AS n_plots,
+         COUNT(DISTINCT s.sample_id) AS n_samples
+  FROM treatments t
+  LEFT JOIN sample_site ss ON t.trt_id = ss.trt_id
+  LEFT JOIN sampling    s  ON ss.plot  = s.plot
+  GROUP BY t.trt_id
+  ORDER BY t.trt_id;") %>%
+  knitr::kable(caption = "Plots and samples per treatment")
+```
+
+## Gravimetric Moisture by treatment
+
+```{r grav-summary}
+grav_summary <- grav %>%
+  group_by(trt_id, trt_type, sampling_period, sample_date) %>%
+  summarise(n = n(),
+            mean_moisture = mean(moisture_pct, na.rm = TRUE),
+            se_moisture   = se(moisture_pct),
+            .groups = "drop")
+
+knitr::kable(grav_summary, digits = 2,
+             caption = "Gravimetric Moisture (%) by treatment and sampling round")
+```
+
+## Water Holding Capacity by treatment
+
+```{r whc-summary}
+whc_summary <- whc %>%
+  group_by(trt_id, trt_type, sampling_period, sample_date) %>%
+  summarise(n = n(),
+            mean_whc = mean(whc_pct, na.rm = TRUE),
+            se_whc   = se(whc_pct),
+            .groups = "drop")
+
+knitr::kable(whc_summary, digits = 2,
+             caption = "Water Holding Capacity (%) by treatment, all rounds")
+```
+
+## Carbon Mineralization by treatment
+
+```{r cmin-summary}
+cmin_summary <- cmin %>%
+  group_by(trt_id, trt_type, sampling_period, sample_date, day) %>%
+  summarise(n = n(),
+            mean_co2 = mean(co2_c, na.rm = TRUE),
+            se_co2   = se(co2_c),
+            .groups = "drop")
+
+cmin_summary %>%
+  filter(day == max(day)) %>%
+  arrange(desc(mean_co2)) %>%
+  knitr::kable(digits = 2, caption = "Carbon Mineralization by treatment")
+```
+
+## Total carbon respired
+
+Total CO2-C respired over the incubation is calculated interval by interval:
+
+```{r cmin-total}
+cmin_intervals <- cmin %>%
+  arrange(sample_id, day) %>%
+  group_by(sample_id) %>%
+  mutate(interval   = paste0(lag(day), "-", day),
+         interval_c = (lag(co2_c) + co2_c) / 2 * (day - lag(day))) %>%
+  ungroup() %>%
+  filter(!is.na(interval_c))          # day 0 has no earlier reading
+
+cmin_intervals %>% count(sample_id) %>% filter(n != 4) # 4 intervals
+
+cmin_total <- cmin_intervals %>%
+  group_by(across(all_of(id_cols))) %>%
+  summarise(total_c = sum(interval_c), .groups = "drop")
+
+cmin_total_summary <- cmin_total %>%
+  group_by(trt_id, trt_type, sampling_period, sample_date) %>%
+  summarise(n = n(),
+            mean_total = mean(total_c, na.rm = TRUE),
+            se_total   = se(total_c),
+            .groups = "drop")
+
+cmin_total_summary %>%
+  select(sample_date, trt_id, trt_type, n, mean_total, se_total) %>%
+  knitr::kable(digits = 2,
+               caption = "Total CO2-C respired over the 28-day incubation, by treatment and sampling period")
+```
+
+# Visualizations
+
+```{r theme}
+theme_set(theme_minimal(base_size = 13) +
+            theme(panel.grid.minor = element_blank(),
+                  legend.position  = "right"))
+
+trt_levels <- treatments$trt_type # Treatment names in A-H order
+
+trt_colours <- setNames(c("grey45",  "#E69F00", "#56B4E9", "#009E73",
+                          "#F0E442", "#0072B2", "#D55E00", "#CC79A7"),
+                        trt_levels)
+
+date_shapes <- c(16, 17, 15)
+
+scale_trt  <- scale_colour_manual(values = trt_colours, name = "Treatment")
+scale_date <- scale_shape_manual(values = date_shapes, name = "Sampling date")
+dodge      <- position_dodge(width = 0.6)
+```
+
+## Plot layout
+
+```{r map, fig.height = 5}
+sample_site %>%
+  ggplot(aes(utm_x, utm_y)) +
+  geom_point(size = 7, colour = "grey85") +
+  geom_text(aes(label = trt_id), fontface = "bold") +
+  geom_text(aes(label = plot), nudge_y = 4, size = 3, colour = "grey40") +
+  coord_equal() +
+  labs(x = "UTM easting (m)", y = "UTM northing (m)",
+       title = "Plot layout (letters = treatment, small numbers = plot)")
+```
+
+## Gravimetric moisture by treatment and date
+
+Faint points are individual samples; large points are means ± SE.
+
+```{r moisture-plot, fig.width = 10}
+p_grav <- ggplot(grav, aes(trt_id, moisture_pct,
+                           colour = factor(trt_type, levels = trt_levels),
+                           shape = sample_date, group = sample_date)) +
+  geom_point(aes(text = paste0("Sample: ", sample_id,
+                               "<br>Plot: ", plot,
+                               "<br>Treatment: ", trt_id, " (", trt_type, ")",
+                               "<br>Date: ", sample_date,
+                               "<br>Moisture: ", round(moisture_pct, 1), "%")),
+             position = dodge, size = 1.8, alpha = 0.35) +
+  geom_pointrange(data = grav_summary,
+                  aes(y    = mean_moisture,
+                      ymin = mean_moisture - se_moisture,
+                      ymax = mean_moisture + se_moisture,
+                      text = paste0("Treatment: ", trt_id, " (", trt_type, ")",
+                                    "<br>Date: ", sample_date,
+                                    "<br>Mean: ", round(mean_moisture, 1), "%",
+                                    "<br>SE: ", round(se_moisture, 2),
+                                    "<br>n = ", n)),
+                  position = dodge, size = 0.6, linewidth = 0.8) +
+  scale_trt + scale_date +
+  labs(x = "Treatment", y = "Gravimetric water content (%)",
+       title = "Field moisture by biochar treatment and sampling date")
+
+ggplotly(p_grav, tooltip = "text") %>% tidy_legend(keep = 1) %>%
+  add_date_legend(sampling_periods$sample_date)
+```
+
+## Water holding capacity by treatment and date
+
+Faint points are individual samples; large points are means ± SE.
+
+```{r whc-plot, fig.width = 10}
+p_whc <- ggplot(whc, aes(trt_id, whc_pct,
+                         colour = factor(trt_type, levels = trt_levels),
+                         shape = sample_date, group = sample_date)) +
+  geom_point(aes(text = paste0("Sample: ", sample_id,
+                               "<br>Plot: ", plot,
+                               "<br>Treatment: ", trt_id, " (", trt_type, ")",
+                               "<br>Date: ", sample_date,
+                               "<br>WHC: ", round(whc_pct, 1), "%")),
+             position = dodge, size = 1.8, alpha = 0.35) +
+  geom_pointrange(data = whc_summary,
+                  aes(y    = mean_whc,
+                      ymin = mean_whc - se_whc,
+                      ymax = mean_whc + se_whc,
+                      text = paste0("Treatment: ", trt_id, " (", trt_type, ")",
+                                    "<br>Date: ", sample_date,
+                                    "<br>Mean: ", round(mean_whc, 1), "%",
+                                    "<br>SE: ", round(se_whc, 2),
+                                    "<br>n = ", n)),
+                  position = dodge, size = 0.6, linewidth = 0.8) +
+  scale_trt + scale_date +
+  labs(x = "Treatment", y = "Water holding capacity (%)",
+       title = "Water holding capacity by biochar treatment and sampling date")
+
+ggplotly(p_whc, tooltip = "text") %>% tidy_legend(keep = 1) %>%
+  add_date_legend(sampling_periods$sample_date)
+```
+
+## Carbon mineralization over the incubation
+
+One plot per sampling date, all on the same y-axis range so they can be compared directly. Click a treatment in the legend to hide it; double-click to show only that treatment.
+
+```{r cmin-plot-function}
+cmin_ylim <- range(c(cmin_summary$mean_co2 - cmin_summary$se_co2,
+                     cmin_summary$mean_co2 + cmin_summary$se_co2), na.rm = TRUE)
+
+plot_cmin <- function(period) {
+  d <- filter(cmin_summary, sampling_period == period)
+  p <- ggplot(d, aes(day, mean_co2, colour = factor(trt_type, levels = trt_levels),
+                     group = trt_id)) +
+    # error bars must come before the lines, or ggplotly() drops the lines
+    geom_errorbar(aes(ymin = mean_co2 - se_co2, ymax = mean_co2 + se_co2),
+                  width = 0.8, linewidth = 0.5) +
+    geom_line(linewidth = 0.9) +
+    # hover text goes on the points only, so the lines stay connected
+    geom_point(aes(text = paste0("Treatment: ", trt_id, " (", trt_type, ")",
+                                 "<br>Day: ", day,
+                                 "<br>Mean CO<sub>2</sub>-C: ", round(mean_co2, 2),
+                                 "<br>SE: ", round(se_co2, 2),
+                                 "<br>n = ", n)),
+               size = 2.5, shape = date_shapes[period]) +
+    scale_trt +
+    scale_x_continuous(breaks = c(0, 7, 14, 21, 28)) +
+    coord_cartesian(ylim = cmin_ylim) +
+    labs(x = "Incubation day", y = "CO<sub>2</sub>-C per day (mean ± SE)",
+         title = paste("Samples collected", unique(d$sample_date)))
+
+  ggplotly(p, tooltip = "text") %>% tidy_legend(keep = 1)
+}
+```
+
+### 2024 post-harvest (2024-10-25) {-}
+
+```{r cmin-plot-1, fig.width = 9}
+plot_cmin(1)
+```
+
+### 2025 pre-plant (2025-05-15) {-}
+
+```{r cmin-plot-2, fig.width = 9}
+plot_cmin(2)
+```
+
+### 2025 post-harvest (2025-12-05) {-}
+
+```{r cmin-plot-3, fig.width = 9}
+plot_cmin(3)
+```
+
+## Total carbon respired by treatment and date
+
+Faint points are individual samples; large points are means ± SE.
+
+```{r cmin-total-plot, fig.width = 10}
+p_total <- ggplot(cmin_total, aes(trt_id, total_c,
+                                  colour = factor(trt_type, levels = trt_levels),
+                                  shape = sample_date, group = sample_date)) +
+  geom_point(aes(text = paste0("Sample: ", sample_id,
+                               "<br>Plot: ", plot,
+                               "<br>Treatment: ", trt_id, " (", trt_type, ")",
+                               "<br>Date: ", sample_date,
+                               "<br>Total CO<sub>2</sub>-C: ", round(total_c, 1))),
+             position = dodge, size = 1.8, alpha = 0.35) +
+  geom_pointrange(data = cmin_total_summary,
+                  aes(y    = mean_total,
+                      ymin = mean_total - se_total,
+                      ymax = mean_total + se_total,
+                      text = paste0("Treatment: ", trt_id, " (", trt_type, ")",
+                                    "<br>Date: ", sample_date,
+                                    "<br>Mean total: ", round(mean_total, 1),
+                                    "<br>SE: ", round(se_total, 2),
+                                    "<br>n = ", n)),
+                  position = dodge, size = 0.6, linewidth = 0.8) +
+  scale_trt + scale_date +
+  labs(x = "Treatment", y = "Total CO<sub>2</sub>-C respired (28 days)",
+       title = "Total carbon respired by biochar treatment and sampling date")
+
+ggplotly(p_total, tooltip = "text") %>% tidy_legend(keep = 1) %>%
+  add_date_legend(sampling_periods$sample_date)
+```
+
+# Conclusion
+
+During this study there was an overall increase in water holding capacity shown with both biochars with Fe and dairy. Gravimetric did not show much change across treatments. Total Carbon respired was lower overall for both biochars with Fe and dairy compared to the control and fertilzer.
+
+Both of these preliminary findings are interesting since improved water holding capacity for cropping systems can help reduce water use. 
+Additionally lower carbon respired could show more carbon being sequestered as well as more efficent microbial communities. 
+
+Additional analysis, such as SIR, POM/MAOM to correlate with this data to fully determine impacts of these treatments are planned. Also statistical analysis needs to be run to determine significance. 
+
+Overall the results look promising. 
+
+
+```{r disconnect, include = FALSE}
+dbDisconnect(db)
+```
